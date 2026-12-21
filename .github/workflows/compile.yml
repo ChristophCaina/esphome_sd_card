@@ -14,5 +14,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install "esphome==2026.9.1"
-      - run: printf 'wifi_ssid: "test"\nwifi_password: "testtest"\n' > secrets.yaml
+      - name: Dummy secrets
+        run: |
+          echo 'wifi_ssid: "test"' > secrets.yaml
+          echo 'wifi_password: "testtest"' >> secrets.yaml
       - run: esphome compile example.esp-idf.yaml
