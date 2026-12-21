@@ -120,6 +120,21 @@ sd_mmc_card:
   power_ctrl_pin: GPIO43
 ```
 
+### ESP32-P4 with an ESP32-C6 radio (e.g. Elecrow CrowPanel Advanced)
+
+The C6 uses SDMMC slot 1 through `esp32_hosted`, so the card goes on slot 0 and shares the host.
+
+```yaml
+sd_mmc_card:
+  slot: 0
+  shared_host: true
+  mode_1bit: true
+  clk_pin: GPIO43
+  cmd_pin: GPIO44
+  data0_pin: GPIO39
+  max_frequency: 10MHz
+```
+
 ### ESP32-S3 N16R8 Type-C Development Board
 
 ```yml
