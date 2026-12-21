@@ -6,19 +6,13 @@ on:
 jobs:
   compile:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ref: fix/upload-speed
-            esphome: "2026.9.1"
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
+          ref: fix/upload-speed
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "esphome==${{ matrix.esphome }}"
+      - run: pip install "esphome==2026.9.1"
       - run: printf 'wifi_ssid: "test"\nwifi_password: "testtest"\n' > secrets.yaml
       - run: esphome compile example.esp-idf.yaml
