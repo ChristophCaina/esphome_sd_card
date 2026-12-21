@@ -40,6 +40,19 @@ sd_file_server:
   enable_upload: true
 ```
 
+### [sd_audio](components/sd_audio/README.md)
+
+Plays audio files from the card through the ESPHome media player (loaded into PSRAM at start).
+
+```yaml
+media_source:
+  - platform: sd_audio
+    id: sd_audio_source
+    files:
+      - id: main_theme
+        path: /audio/main_theme.mp3
+```
+
 ### Notes
 
 SD MMC is only supported by ESP32 and ESP32-S3 board.
