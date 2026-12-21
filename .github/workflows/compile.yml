@@ -3,17 +3,26 @@ name: Compile
 on:
   push:
     branches: [ci-compile]
+  workflow_dispatch:
 jobs:
   compile:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ref: fix/upload-speed
+            esphome: "2026.6.5"
+          - ref: ha_esphome
+            esphome: "2026.12.1"
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fix/upload-speed
+          ref: ${{ matrix.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "esphome==2026.6.5"
+      - run: pip install "esphome==${{ matrix.esphome }}"
       - name: Dummy secrets
         run: |
           echo 'wifi_ssid: "test"' > secrets.yaml
