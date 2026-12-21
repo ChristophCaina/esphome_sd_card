@@ -1,21 +1,45 @@
 #include "sd_file_server.h"
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include "esphome/core/log.h"
 #include "esphome/components/network/util.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/string_ref.h"
 
 namespace esphome {
 namespace sd_file_server {
+
+// ESPHome 2026.12 replaced request->url() with url_to(buffer)
+static std::string request_url(AsyncWebServerRequest *request) {
+  char buf[AsyncWebServerRequest::URL_BUF_SIZE];
+  StringRef url = request->url_to(buf);
+  return std::string(url.c_str(), url.size());
+}
 
 static const char *TAG = "sd_file_server";
 
 SDFileServer::SDFileServer(web_server_base::WebServerBase *base) : base_(base) {}
 
-void SDFileServer::setup() { this->base_->add_handler(this); }
+void SDFileServer::setup() {
+  // ha_esphome: start the HTTP server; without web_server or an open captive portal nobody else does
+  this->base_->init();
+  this->base_->add_handler(this);
+}
+
+// Sensors belong to the main loop: refresh the card's free space once after an upload
+void SDFileServer::loop() {
+  if (!this->upload_done_.exchange(false))
+    return;
+  this->sd_mmc_card_->set_sensor_updates_paused(false);
+  this->sd_mmc_card_->update_sensors();
+}
 
 void SDFileServer::dump_config() {
   ESP_LOGCONFIG(TAG, "SD File Server:");
-  ESP_LOGCONFIG(TAG, "  Address: %s:%u", network::get_use_address(), this->base_->get_port());
+  char address_buf[network::USE_ADDRESS_BUFFER_SIZE];
+  const char *address = network::get_use_address_to(address_buf);
+  ESP_LOGCONFIG(TAG, "  Address: %s:%u", address, this->base_->get_port());
   ESP_LOGCONFIG(TAG, "  Url Prefix: %s", this->url_prefix_.c_str());
   ESP_LOGCONFIG(TAG, "  Root Path: %s", this->root_path_.c_str());
   ESP_LOGCONFIG(TAG, "  Deletation Enabled: %s", TRUEFALSE(this->deletion_enabled_));
@@ -24,20 +48,48 @@ void SDFileServer::dump_config() {
 }
 
 bool SDFileServer::canHandle(AsyncWebServerRequest *request) const {
-  ESP_LOGD(TAG, "can handle %s %u", request->url().c_str(),
-           str_startswith(std::string(request->url().c_str()), this->build_prefix()));
-  return str_startswith(std::string(request->url().c_str()), this->build_prefix());
+  return str_startswith(request_url(request), this->build_prefix());
+}
+
+bool SDFileServer::check_auth_(AsyncWebServerRequest *request) const {
+  if (this->auth_header_ == nullptr)
+    return true;
+  char header[160];
+  const size_t len = request->get_header_to("Authorization", header);
+  if (len > 0 && len < sizeof(header) && strcmp(header, this->auth_header_) == 0)
+    return true;
+  return false;
+}
+
+void SDFileServer::request_auth_(AsyncWebServerRequest *request) const {
+  auto *response = request->beginResponse(401, "text/plain", std::string("login required"));
+  response->addHeader("WWW-Authenticate", "Basic realm=\"SD card\"");
+  request->send(response);
 }
 
 void SDFileServer::handleRequest(AsyncWebServerRequest *request) {
-  ESP_LOGD(TAG, "%s", request->url().c_str());
-  if (str_startswith(std::string(request->url().c_str()), this->build_prefix())) {
+  if (!this->check_auth_(request)) {
+    this->request_auth_(request);
+    return;
+  }
+  if (str_startswith(request_url(request), this->build_prefix())) {
     if (request->method() == HTTP_GET) {
+      // ha_esphome: ESPHome's web server only accepts GET and POST, so deleting is GET ...?delete=1
+      if (request->hasParam("delete")) {
+        this->handle_delete(request);
+        return;
+      }
       this->handle_get(request);
       return;
     }
-    if (request->method() == HTTP_DELETE) {
-      this->handle_delete(request);
+    if (request->method() == HTTP_POST) {
+      // ha_esphome: ESPHome calls this after the last upload piece and expects the answer here
+      if (this->upload_error_ != nullptr) {
+        request->send(500, "text/plain", this->upload_error_);
+      } else {
+        request->send(200, "text/html", "upload success");  // ESPHome turns unknown codes like 201 into 500
+      }
+      this->upload_error_ = nullptr;
       return;
     }
   }
@@ -45,32 +97,71 @@ void SDFileServer::handleRequest(AsyncWebServerRequest *request) {
 
 void SDFileServer::handleUpload(AsyncWebServerRequest *request, const std::string &filename, size_t index, uint8_t *data,
                                 size_t len, bool final) {
-  if (!this->upload_enabled_) {
-    request->send(401, "application/json", "{ \"error\": \"file upload is disabled\" }");
+  // (handleRequest answers afterwards, including the login prompt)
+  if (!this->check_auth_(request))
     return;
+  // Errors are only noted here; handleRequest() sends the answer once the upload is complete.
+  if (index == 0 && (len == 0 || !this->upload_started_)) {
+    // a new upload (ESPHome first calls with index 0 and no data, then the first data also has index 0)
+    this->upload_error_ = nullptr;
+    this->upload_started_ = false;
+    if (!this->upload_enabled_) {
+      this->upload_error_ = "file upload is disabled";
+      return;
+    }
+    std::string extracted = this->extract_path_from_url(request_url(request));
+    std::string path = this->build_absolute_path(extracted);
+    if (!this->sd_mmc_card_->is_directory(path)) {
+      this->upload_error_ = "invalid upload folder";
+      return;
+    }
+    if (!this->upload_buffer_)
+      this->upload_buffer_ = std::make_unique<uint8_t[]>(UPLOAD_BUFFER_SIZE);
+    this->upload_path_ = Path::join(path, std::string(filename.c_str()));
+    this->upload_buffered_ = 0;
+    this->upload_written_ = false;
+    this->upload_started_ = true;
+    ESP_LOGD(TAG, "Uploading %s", this->upload_path_.c_str());
+    // The space sensors would otherwise be refreshed after every piece, which is very slow
+    this->sd_mmc_card_->set_sensor_updates_paused(true);
   }
-  std::string extracted = this->extract_path_from_url(std::string(request->url().c_str()));
-  std::string path = this->build_absolute_path(extracted);
+  if (!this->upload_started_)
+    return;
 
-  if (index == 0 && !this->sd_mmc_card_->is_directory(path)) {
-    auto response = request->beginResponse(401, "application/json", "{ \"error\": \"invalid upload folder\" }");
-    response->addHeader("Connection", "close");
-    request->send(response);
-    return;
+  // Collect the small pieces and write them in large blocks; opening the file for every
+  // piece of a few KB made uploads very slow.
+  while (len > 0) {
+    size_t n = std::min(len, UPLOAD_BUFFER_SIZE - this->upload_buffered_);
+    memcpy(this->upload_buffer_.get() + this->upload_buffered_, data, n);
+    this->upload_buffered_ += n;
+    data += n;
+    len -= n;
+    if (this->upload_buffered_ == UPLOAD_BUFFER_SIZE)
+      this->flush_upload_();
   }
-  std::string file_name(filename.c_str());
-  if (index == 0) {
-    ESP_LOGD(TAG, "uploading file %s to %s", file_name.c_str(), path.c_str());
-    this->sd_mmc_card_->write_file(Path::join(path, file_name).c_str(), data, len);
+  if (final)
+    this->finish_upload_();
+}
+
+void SDFileServer::flush_upload_() {
+  if (this->upload_buffered_ == 0)
     return;
+  // the first block replaces an existing file, the others are appended
+  if (this->upload_written_) {
+    this->sd_mmc_card_->append_file(this->upload_path_.c_str(), this->upload_buffer_.get(), this->upload_buffered_);
+  } else {
+    this->sd_mmc_card_->write_file(this->upload_path_.c_str(), this->upload_buffer_.get(), this->upload_buffered_);
+    this->upload_written_ = true;
   }
-  this->sd_mmc_card_->append_file(Path::join(path, file_name).c_str(), data, len);
-  if (final) {
-    auto response = request->beginResponse(201, "text/html", "upload success");
-    response->addHeader("Connection", "close");
-    request->send(response);
-    return;
-  }
+  this->upload_buffered_ = 0;
+}
+
+void SDFileServer::finish_upload_() {
+  this->flush_upload_();
+  this->upload_started_ = false;
+  this->upload_buffer_.reset();
+  this->upload_done_.store(true);  // loop() resumes the sensor updates
+  ESP_LOGD(TAG, "Upload done: %s", this->upload_path_.c_str());
 }
 
 void SDFileServer::set_url_prefix(std::string const &prefix) { this->url_prefix_ = prefix; }
@@ -86,7 +177,7 @@ void SDFileServer::set_download_enabled(bool allow) { this->download_enabled_ = 
 void SDFileServer::set_upload_enabled(bool allow) { this->upload_enabled_ = allow; }
 
 void SDFileServer::handle_get(AsyncWebServerRequest *request) const {
-  std::string extracted = this->extract_path_from_url(std::string(request->url().c_str()));
+  std::string extracted = this->extract_path_from_url(request_url(request));
   std::string path = this->build_absolute_path(extracted);
 
   if (!this->sd_mmc_card_->is_directory(path)) {
@@ -260,7 +351,6 @@ void SDFileServer::handle_index(AsyncWebServerRequest *request, std::string cons
   <div class="container">
     <div class="header-actions">
       <h1>SD Card Files</h1>
-      <button onclick="window.location.href='/'">Go to web server</button>
     </div>
     <div class="breadcrumb">
       <a href="/">Home</a>)");
@@ -281,8 +371,11 @@ void SDFileServer::handle_index(AsyncWebServerRequest *request, std::string cons
   response->print("</div>");
 
   if (this->upload_enabled_)
-    response->print("<div class=\"upload-form\"><form method=\"POST\" enctype=\"multipart/form-data\">"
-                      "<input type=\"file\" name=\"file\"><input type=\"submit\" value=\"upload\"></form></div>");
+    // ha_esphome: upload with a progress bar (the browser reports the progress, the device does nothing extra)
+    response->print("<div class=\"upload-form\"><form onsubmit=\"return upload_file(this)\">"
+                      "<input type=\"file\" name=\"file\"><input type=\"submit\" value=\"upload\">"
+                      "<progress id=\"up_bar\" max=\"100\" value=\"0\" style=\"display:none;width:40%\"></progress>"
+                      " <span id=\"up_text\"></span></form></div>");
 
   response->print("<table><thead><tr>"
                     "<th>Name</th>"
@@ -297,7 +390,23 @@ void SDFileServer::handle_index(AsyncWebServerRequest *request, std::string cons
 
   response->print("</tbody></table>"
                     "<script>"
-                    "function delete_file(path) {fetch(path, {method: \"DELETE\"});}"
+                    "function delete_file(path) {"
+                    "if (!confirm('Delete ' + decodeURIComponent(path.split('/').pop()) + '?')) return;"
+                    "fetch(path + '?delete=1').then(r => { if (r.ok) location.reload(); else alert('Delete failed: ' + r.status); });}"
+                    "function upload_file(form) {"
+                    "const f = form.file.files[0]; if (!f) return false;"
+                    "const bar = document.getElementById('up_bar'), txt = document.getElementById('up_text');"
+                    "const data = new FormData(); data.append('file', f);"
+                    "const x = new XMLHttpRequest(); x.open('POST', location.pathname);"
+                    "const t0 = Date.now(); bar.style.display = 'inline-block';"
+                    "x.upload.onprogress = e => { if (!e.lengthComputable) return;"
+                    "const p = e.loaded / e.total * 100, s = (Date.now() - t0) / 1000;"
+                    "bar.value = p; txt.textContent = p.toFixed(0) + ' %  (' + (e.loaded / 1048576).toFixed(1) + ' / '"
+                    " + (e.total / 1048576).toFixed(1) + ' MB, ' + (s > 0 ? (e.loaded / 1024 / s).toFixed(0) : 0) + ' KB/s)'; };"
+                    "x.onload = () => { txt.textContent = x.status < 300 ? 'fertig' : 'Fehler ' + x.status;"
+                    "if (x.status < 300) setTimeout(() => location.reload(), 800); };"
+                    "x.onerror = () => { txt.textContent = 'Verbindung abgebrochen'; };"
+                    "x.send(data); return false; }"
                     "function download_file(path, filename) {"
                     "fetch(path).then(response => response.blob())"
                     ".then(blob => {"
@@ -319,19 +428,36 @@ void SDFileServer::handle_download(AsyncWebServerRequest *request, std::string c
     return;
   }
 
+#ifdef USE_ESP_IDF
+  // ha_esphome: send the file in pieces; reading it whole (read_file) runs out of RAM for videos
+  std::string absolute = "/sdcard" + path;  // mount point of sd_mmc_card
+  FILE *file = fopen(absolute.c_str(), "rb");
+  if (file == nullptr) {
+    request->send(404, "application/json", "{ \"error\": \"failed to read file\" }");
+    return;
+  }
+  httpd_req_t *req = *request;
+  const std::string mime = Path::mime_type(path);
+  httpd_resp_set_type(req, mime.c_str());
+  static char chunk[4096];  // the web server handles one request at a time
+  size_t len;
+  while ((len = fread(chunk, 1, sizeof(chunk), file)) > 0) {
+    if (httpd_resp_send_chunk(req, chunk, len) != ESP_OK)
+      break;
+  }
+  fclose(file);
+  httpd_resp_send_chunk(req, nullptr, 0);
+  return;
+#else
   auto file = this->sd_mmc_card_->read_file(path);
   if (file.size() == 0) {
     request->send(401, "application/json", "{ \"error\": \"failed to read file\" }");
     return;
   }
-#ifdef USE_ESP_IDF
-  auto *response = request->beginResponse(200, Path::mime_type(path).c_str(), file.data(), file.size());
-#else
   auto *response = request->beginResponseStream(Path::mime_type(path).c_str());
   response->print(std::string(file.begin(), file.end()).c_str());
-#endif
-
   request->send(response);
+#endif
 }
 
 void SDFileServer::handle_delete(AsyncWebServerRequest *request) {
@@ -339,7 +465,7 @@ void SDFileServer::handle_delete(AsyncWebServerRequest *request) {
     request->send(401, "application/json", "{ \"error\": \"file deletion is disabled\" }");
     return;
   }
-  std::string extracted = this->extract_path_from_url(std::string(request->url().c_str()));
+  std::string extracted = this->extract_path_from_url(request_url(request));
   std::string path = this->build_absolute_path(extracted);
   if (this->sd_mmc_card_->is_directory(path)) {
     request->send(401, "application/json", "{ \"error\": \"cannot delete a directory\" }");

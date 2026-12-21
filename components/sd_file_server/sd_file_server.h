@@ -1,4 +1,8 @@
 #pragma once
+#include <atomic>
+#include <memory>
+#include <string>
+#include <cstdio>
 #include "esphome/core/component.h"
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "../sd_mmc_card/sd_mmc_card.h"
@@ -10,6 +14,9 @@ class SDFileServer : public Component, public AsyncWebHandler {
  public:
   SDFileServer(web_server_base::WebServerBase *);
   void setup() override;
+  // ha_esphome: start after the network, like web_server (an earlier start aborts at boot)
+  float get_setup_priority() const override { return setup_priority::WIFI - 1.0f; }
+  void loop() override;
   void dump_config() override;
   bool canHandle(AsyncWebServerRequest *request) const override;
   void handleRequest(AsyncWebServerRequest *request) override;
@@ -17,6 +24,8 @@ class SDFileServer : public Component, public AsyncWebHandler {
                     bool final) override;
   bool isRequestHandlerTrivial() const override { return false; }
 
+  /// Complete "Basic <base64>" value of the Authorization header (worked out in Python)
+  void set_auth_header(const char *header) { this->auth_header_ = header; }
   void set_url_prefix(std::string const &);
   void set_root_path(std::string const &);
   void set_sd_mmc_card(sd_mmc_card::SdMmc *);
@@ -25,6 +34,20 @@ class SDFileServer : public Component, public AsyncWebHandler {
   void set_upload_enabled(bool);
 
  protected:
+  bool check_auth_(AsyncWebServerRequest *request) const;
+  void request_auth_(AsyncWebServerRequest *request) const;
+  const char *auth_header_{nullptr};
+  // Upload state: pieces are collected and written in large blocks.
+  static constexpr size_t UPLOAD_BUFFER_SIZE = 32 * 1024;
+  std::unique_ptr<uint8_t[]> upload_buffer_;
+  size_t upload_buffered_{0};
+  std::string upload_path_;
+  bool upload_started_{false};
+  bool upload_written_{false};
+  const char *upload_error_{nullptr};  // answer for the POST that follows the upload
+  std::atomic<bool> upload_done_{false};  // set by the web server task, read in loop()
+  void flush_upload_();
+  void finish_upload_();
   web_server_base::WebServerBase *base_;
   sd_mmc_card::SdMmc *sd_mmc_card_;
 

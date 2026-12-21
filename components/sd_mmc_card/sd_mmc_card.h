@@ -85,8 +85,19 @@ class SdMmc : public Component {
   void set_mode_1bit(bool);
   void set_format_if_mount_failed(bool);
   void set_power_ctrl_pin(GPIOPin *);
+  void set_slot(uint8_t slot) { this->slot_ = slot; }
+  void set_shared_host(bool shared) { this->shared_host_ = shared; }
+  void set_max_freq_khz(uint32_t khz) { this->max_freq_khz_ = khz; }
+  // nach WLAN: esp32_hosted hat den gemeinsamen SDMMC-Host dann sicher gestartet
+  float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
+  /// Refresh the space sensors (also done after every write).
+  void update_sensors();
+  /// While paused, writes do not refresh the space sensors. Used for large uploads that arrive
+  /// in many small pieces; call update_sensors() once at the end.
+  void set_sensor_updates_paused(bool paused) { this->sensor_updates_paused_ = paused; }
 
  protected:
+  bool sensor_updates_paused_{false};
   ErrorCode init_error_;
   uint8_t clk_pin_;
   uint8_t cmd_pin_;
@@ -97,6 +108,9 @@ class SdMmc : public Component {
   bool mode_1bit_;
   bool format_if_mount_failed_;
   GPIOPin *power_ctrl_pin_{nullptr};
+  uint32_t max_freq_khz_{20000};
+  uint8_t slot_{1};
+  bool shared_host_{false};
 
 #ifdef USE_ESP_IDF
   sdmmc_card_t *card_;
@@ -104,7 +118,6 @@ class SdMmc : public Component {
 #ifdef USE_SENSOR
   std::vector<FileSizeSensor> file_size_sensors_{};
 #endif
-  void update_sensors();
 #ifdef USE_ESP32_FRAMEWORK_ARDUINO
   std::string sd_card_type_to_string(int) const;
 #endif

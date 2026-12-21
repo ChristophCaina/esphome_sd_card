@@ -65,7 +65,10 @@ void SdMmc::append_file(const char *path, const uint8_t *buffer, size_t len) {
 std::vector<std::string> SdMmc::list_directory(const char *path, uint8_t depth) {
   std::vector<std::string> list;
   std::vector<FileInfo> infos = list_directory_file_info(path, depth);
-  std::transform(infos.cbegin(), infos.cend(), list.begin(), [](FileInfo const &info) { return info.path; });
+  // ha_esphome: Original schrieb per std::transform in eine leere Liste (Absturz)
+  list.reserve(infos.size());
+  for (auto &info : infos)
+    list.push_back(std::move(info.path));
   return list;
 }
 
@@ -163,7 +166,9 @@ MemoryUnits memory_unit_from_size(size_t size) {
 std::string format_size(size_t size) {
   MemoryUnits unit = memory_unit_from_size(size);
   char buffer[32];
-  snprintf(buffer, sizeof(buffer), "%.2f %s", convertBytes(size, unit), memory_unit_to_string(unit).c_str());
+  // ha_esphome: convertBytes returns long double; %f needs a double (garbage on the P4 otherwise)
+  snprintf(buffer, sizeof(buffer), "%.2f %s", static_cast<double>(convertBytes(size, unit)),
+           memory_unit_to_string(unit).c_str());
   return std::string(buffer);
 }
 
