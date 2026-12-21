@@ -16,6 +16,13 @@ jobs:
           - ref: feature/login
             esphome: "2026.6.5"
             secrets_extra: 'file_server_password: "test"'
+          - ref: fix/delete-esp-idf
+            esphome: "2026.6.5"
+          - ref: fix/list-directory
+            esphome: "2026.6.5"
+          - ref: feature/esp32-p4
+            esphome: "2026.6.5"
+            config: p4.yaml
           - ref: ha_esphome
             esphome: "2026.12.2"
     steps:
@@ -31,4 +38,32 @@ jobs:
           echo 'wifi_ssid: "test"' > secrets.yaml
           echo 'wifi_password: "testtest"' >> secrets.yaml
           echo '${{ matrix.secrets_extra }}' >> secrets.yaml
-      - run: esphome compile example.esp-idf.yaml
+      - name: P4 test config
+        if: matrix.config == 'p4.yaml'
+        run: |
+          cat > p4.yaml <<'YAML'
+          esphome:
+            name: sd-p4-test
+          esp32:
+            variant: esp32p4
+            board: esp32-p4-evboard
+            framework:
+              type: esp-idf
+          logger:
+          external_components:
+            - source: {type: local, path: components}
+          sd_mmc_card:
+            id: sd_card
+            slot: 0
+            shared_host: true
+            mode_1bit: true
+            clk_pin: GPIO43
+            cmd_pin: GPIO44
+            data0_pin: GPIO39
+            max_frequency: 10MHz
+          sensor:
+            - platform: sd_mmc_card
+              type: free_space
+              name: free
+          YAML
+      - run: esphome compile ${{ matrix.config || 'example.esp-idf.yaml' }}
