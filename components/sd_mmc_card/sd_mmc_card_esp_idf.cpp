@@ -106,6 +106,10 @@ bool SdMmc::create_directory(const char *path) {
   ESP_LOGV(TAG, "Create directory: %s", path);
   std::string absolut_path = build_path(path);
   if (mkdir(absolut_path.c_str(), 0777) < 0) {
+    if (errno == EEXIST) {  // already there: the wanted state, not an error
+      ESP_LOGV(TAG, "Directory already exists: %s", path);
+      return true;
+    }
     ESP_LOGE(TAG, "Failed to create a new directory: %s", strerror(errno));
     return false;
   }
@@ -122,6 +126,7 @@ bool SdMmc::remove_directory(const char *path) {
   std::string absolut_path = build_path(path);
   if (remove(absolut_path.c_str()) != 0) {
     ESP_LOGE(TAG, "Failed to remove directory: %s", strerror(errno));
+    return false;
   }
   this->update_sensors();
   return true;
@@ -136,6 +141,7 @@ bool SdMmc::delete_file(const char *path) {
   std::string absolut_path = build_path(path);
   if (remove(absolut_path.c_str()) != 0) {
     ESP_LOGE(TAG, "Failed to remove file: %s", strerror(errno));
+    return false;
   }
   this->update_sensors();
   return true;
@@ -156,10 +162,16 @@ std::vector<uint8_t> SdMmc::read_file(char const *path) {
   size_t fileSize = this->file_size(path);
   res.resize(fileSize);
   size_t len = fread(res.data(), 1, fileSize, file);
+  // fread returns size_t, so a "len < 0" check never fires: ask the stream instead
+  bool read_error = ferror(file) != 0;
   fclose(file);
-  if (len < 0) {
+  if (read_error) {
     ESP_LOGE(TAG, "Failed to read file: %s", strerror(errno));
     return std::vector<uint8_t>();
+  }
+  if (len != fileSize) {  // short read: do not hand back the unread tail
+    ESP_LOGW(TAG, "Short read on %s: %zu of %zu bytes", path, len, fileSize);
+    res.resize(len);
   }
 
   return res;
@@ -171,7 +183,11 @@ std::vector<FileInfo> &SdMmc::list_directory_file_info_rec(const char *path, uin
   std::string absolut_path = build_path(path);
   DIR *dir = opendir(absolut_path.c_str());
   if (!dir) {
-    ESP_LOGE(TAG, "Failed to open directory: %s", strerror(errno));
+    if (errno == ENOENT) {
+      ESP_LOGW(TAG, "Directory not found: %s", path);
+    } else {
+      ESP_LOGE(TAG, "Failed to open directory %s: %s", path, strerror(errno));
+    }
     return list;
   }
   char entry_absolut_path[FILE_PATH_MAX];
@@ -198,7 +214,7 @@ std::vector<FileInfo> &SdMmc::list_directory_file_info_rec(const char *path, uin
     }
     list.emplace_back(entry_path, file_size, entry->d_type == DT_DIR);
     if (entry->d_type == DT_DIR && depth)
-      list_directory_file_info_rec(entry_absolut_path, depth - 1, list);
+      list_directory_file_info_rec(entry_path, depth - 1, list);  // relative: the call adds the mount point itself
   }
   closedir(dir);
   return list;
@@ -218,8 +234,12 @@ size_t SdMmc::file_size(const char *path) {
   struct stat info;
   size_t file_size = 0;
   if (stat(absolut_path.c_str(), &info) < 0) {
-    ESP_LOGE(TAG, "Failed to stat file: %s", strerror(errno));
-    return -1;
+    if (errno == ENOENT) {
+      ESP_LOGW(TAG, "File not found: %s", path);
+    } else {
+      ESP_LOGE(TAG, "Failed to stat %s: %s", path, strerror(errno));
+    }
+    return 0;  // was -1, which as size_t is about 4 GB (sensors showed 4294967295 B)
   }
   return info.st_size;
 }
