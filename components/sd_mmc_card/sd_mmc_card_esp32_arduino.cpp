@@ -72,6 +72,19 @@ bool SdMmc::create_directory(const char *path) {
   return true;
 }
 
+bool SdMmc::rename(const char *from, const char *to) {
+  ESP_LOGV(TAG, "Rename: %s -> %s", from, to);
+  if (SD_MMC.exists(to)) {
+    ESP_LOGE(TAG, "Rename: target already exists: %s", to);
+    return false;
+  }
+  if (!SD_MMC.rename(from, to)) {
+    ESP_LOGE(TAG, "Failed to rename %s", from);
+    return false;
+  }
+  return true;
+}
+
 bool SdMmc::remove_directory(const char *path) {
   ESP_LOGV(TAG, "Remove directory: %s", path);
   if (!SD_MMC.rmdir(path)) {

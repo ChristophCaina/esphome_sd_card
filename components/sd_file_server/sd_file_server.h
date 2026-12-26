@@ -64,6 +64,8 @@ class SDFileServer : public Component, public AsyncWebHandler {
   void handle_index(AsyncWebServerRequest *, std::string const &) const;
   void handle_get(AsyncWebServerRequest *) const;
   void handle_delete(AsyncWebServerRequest *);
+  void handle_mkdir(AsyncWebServerRequest *);
+  void handle_move(AsyncWebServerRequest *);
   void handle_download(AsyncWebServerRequest *, std::string const &) const;
 };
 

@@ -117,6 +117,21 @@ bool SdMmc::create_directory(const char *path) {
   return true;
 }
 
+bool SdMmc::rename(const char *from, const char *to) {
+  ESP_LOGV(TAG, "Rename: %s -> %s", from, to);
+  std::string absolut_from = build_path(from), absolut_to = build_path(to);
+  struct stat st;
+  if (stat(absolut_to.c_str(), &st) == 0) {
+    ESP_LOGE(TAG, "Rename: target already exists: %s", to);
+    return false;
+  }
+  if (::rename(absolut_from.c_str(), absolut_to.c_str()) != 0) {
+    ESP_LOGE(TAG, "Failed to rename %s: %s", from, strerror(errno));
+    return false;
+  }
+  return true;
+}
+
 bool SdMmc::remove_directory(const char *path) {
   ESP_LOGV(TAG, "Remove directory: %s", path);
   if (!this->is_directory(path)) {
