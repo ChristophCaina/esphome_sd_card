@@ -79,6 +79,15 @@ void SDFileServer::handleRequest(AsyncWebServerRequest *request) {
         this->handle_delete(request);
         return;
       }
+      // GET <folder>?mkdir=<name> creates a folder, GET <file>?move=<folder> moves the file there
+      if (request->hasParam("mkdir")) {
+        this->handle_mkdir(request);
+        return;
+      }
+      if (request->hasParam("move")) {
+        this->handle_move(request);
+        return;
+      }
       this->handle_get(request);
       return;
     }
@@ -222,6 +231,11 @@ void SDFileServer::write_row(AsyncResponseStream *response, sd_mmc_card::FileInf
       response->print("','");
       response->print(file_name.c_str());
       response->print("')\">Download</button>");
+    }
+    if (this->deletion_enabled_ && this->upload_enabled_) {
+      response->print("<button onClick=\"move_file('");
+      response->print(uri.c_str());
+      response->print("')\">Move</button>");
     }
     if (this->deletion_enabled_) {
       response->print("<button onClick=\"delete_file('");
@@ -370,6 +384,13 @@ void SDFileServer::handle_index(AsyncWebServerRequest *request, std::string cons
   }
   response->print("</div>");
 
+  if (this->upload_enabled_) {
+    // current folder relative to the root, as the default target for "Move"
+    response->print("<div class=\"header-actions\"><button onClick=\"new_folder()\">New folder</button></div>"
+                    "<script>const here = '");
+    response->print(Path::remove_root_path(path, this->root_path_).c_str());
+    response->print("';</script>");
+  }
   if (this->upload_enabled_)
     // ha_esphome: upload with a progress bar (the browser reports the progress, the device does nothing extra)
     response->print("<div class=\"upload-form\"><form onsubmit=\"return upload_file(this)\">"
@@ -393,6 +414,15 @@ void SDFileServer::handle_index(AsyncWebServerRequest *request, std::string cons
                     "function delete_file(path) {"
                     "if (!confirm('Delete ' + decodeURIComponent(path.split('/').pop()) + '?')) return;"
                     "fetch(path + '?delete=1').then(r => { if (r.ok) location.reload(); else alert('Delete failed: ' + r.status); });}"
+                    "function new_folder() {"
+                    "const n = prompt('Folder name'); if (!n) return;"
+                    "fetch(location.pathname + '?mkdir=' + encodeURIComponent(n))"
+                    ".then(r => { if (r.ok) location.reload(); else r.text().then(t => alert('Failed: ' + t)); });}"
+                    "function move_file(path) {"
+                    "const t = prompt('Move ' + decodeURIComponent(path.split('/').pop()) + ' to folder:', here || '/');"
+                    "if (t === null) return;"
+                    "fetch(path + '?move=' + encodeURIComponent(t))"
+                    ".then(r => { if (r.ok) location.reload(); else r.text().then(x => alert('Failed: ' + x)); });}"
                     "function upload_file(form) {"
                     "const f = form.file.files[0]; if (!f) return false;"
                     "const bar = document.getElementById('up_bar'), txt = document.getElementById('up_text');"
@@ -476,6 +506,55 @@ void SDFileServer::handle_delete(AsyncWebServerRequest *request) {
     return;
   }
   request->send(401, "application/json", "{ \"error\": \"failed to delete file\" }");
+}
+
+// A single folder name: no separators, not "." or "..", not empty
+static bool valid_name(std::string const &name) {
+  return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
+         name.find('\\') == std::string::npos;
+}
+
+void SDFileServer::handle_mkdir(AsyncWebServerRequest *request) {
+  if (!this->upload_enabled_) {
+    request->send(401, "application/json", "{ \"error\": \"file upload is disabled\" }");
+    return;
+  }
+  std::string path = this->build_absolute_path(this->extract_path_from_url(request_url(request)));
+  std::string name = request->arg("mkdir");
+  if (!this->sd_mmc_card_->is_directory(path) || !valid_name(name)) {
+    request->send(400, "application/json", "{ \"error\": \"invalid folder name\" }");
+    return;
+  }
+  if (this->sd_mmc_card_->create_directory(Path::join(path, name).c_str())) {
+    request->send(200, "application/json", "{}");
+    return;
+  }
+  request->send(500, "application/json", "{ \"error\": \"failed to create folder\" }");
+}
+
+void SDFileServer::handle_move(AsyncWebServerRequest *request) {
+  // moving takes the file out of its folder, so it needs both upload and deletion
+  if (!this->upload_enabled_ || !this->deletion_enabled_) {
+    request->send(401, "application/json", "{ \"error\": \"moving needs upload and deletion enabled\" }");
+    return;
+  }
+  std::string path = this->build_absolute_path(this->extract_path_from_url(request_url(request)));
+  // target folder relative to the root of the file server, e.g. "/audio/efx"
+  std::string target = request->arg("move");
+  if (target.find("..") != std::string::npos) {
+    request->send(400, "application/json", "{ \"error\": \"invalid target folder\" }");
+    return;
+  }
+  std::string folder = this->build_absolute_path(target);
+  if (this->sd_mmc_card_->is_directory(path) || !this->sd_mmc_card_->is_directory(folder)) {
+    request->send(400, "application/json", "{ \"error\": \"target folder does not exist\" }");
+    return;
+  }
+  if (this->sd_mmc_card_->rename(path.c_str(), Path::join(folder, Path::file_name(path)).c_str())) {
+    request->send(200, "application/json", "{}");
+    return;
+  }
+  request->send(500, "application/json", "{ \"error\": \"failed to move file (target exists?)\" }");
 }
 
 std::string SDFileServer::build_prefix() const {

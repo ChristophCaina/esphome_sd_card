@@ -62,6 +62,8 @@ class SdMmc : public Component {
   bool delete_file(std::string const &path);
   bool create_directory(const char *path);
   bool remove_directory(const char *path);
+  /// Move or rename a file or folder (both paths below the card root). Fails if the target exists.
+  bool rename(const char *from, const char *to);
   std::vector<uint8_t> read_file(char const *path);
   std::vector<uint8_t> read_file(std::string const &path);
   bool is_directory(const char *path);
