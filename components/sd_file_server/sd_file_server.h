@@ -26,6 +26,8 @@ class SDFileServer : public Component, public AsyncWebHandler {
 
   /// Complete "Basic <base64>" value of the Authorization header (worked out in Python)
   void set_auth_header(const char *header) { this->auth_header_ = header; }
+  /// Ready-made "Authorization" header value (nullptr without login), e.g. for requests the device makes to itself.
+  const char *get_auth_header() const { return this->auth_header_; }
   void set_url_prefix(std::string const &);
   void set_root_path(std::string const &);
   void set_sd_mmc_card(sd_mmc_card::SdMmc *);
